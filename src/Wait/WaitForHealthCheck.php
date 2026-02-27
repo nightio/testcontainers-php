@@ -28,46 +28,53 @@ class WaitForHealthCheck extends BaseWaitStrategy
         $startTime = microtime(true);
 
         while (true) {
-            $elapsedTime = (microtime(true) - $startTime) * 1000;
-
-            if ($elapsedTime > $this->timeout) {
-                throw new ContainerWaitingTimeoutException($container->getId());
-            }
-
             /** @var ContainersIdJsonGetResponse200|null $containerInspect */
             $containerInspect = $container->getClient()->containerInspect($container->getId());
 
             $containerState = $containerInspect?->getState();
 
-            if ($containerState !== null) {
-                $health = $containerState->getHealth();
-
-                if ($health !== null) {
-                    $status = $health->getStatus();
-
-                    switch ($status) {
-                        case 'healthy':
-                            return; // Container is healthy
-                        case 'starting':
-                            // Health check is still in progress; continue waiting
-                            break;
-                        case 'unhealthy':
-                            throw new HealthCheckFailedException($container->getId());
-                        case 'none':
-                            throw new HealthCheckNotConfiguredException($container->getId());
-                        default:
-                            throw new UnknownHealthStatusException($container->getId(), (string)$status);
-                    }
-                } else {
-                    // Health is null; treat as 'none' status
-                    throw new HealthCheckNotConfiguredException($container->getId());
-                }
-            } else {
+            if ($containerState === null) {
                 // Container state is null
                 throw new ContainerStateException($container->getId());
             }
 
+            $health = $containerState->getHealth();
+
+            if ($health === null) {
+                // Health is null; treat as 'none' status
+                throw new HealthCheckNotConfiguredException($container->getId());
+            }
+            $status = $health->getStatus();
+
+            switch ($status) {
+                case 'healthy':
+                    return; // Container is healthy
+                case 'starting':
+                case 'unhealthy':
+                    // Health check is still in progress; continue waiting
+                    break;
+                case 'none':
+                    throw new HealthCheckNotConfiguredException($container->getId());
+                default:
+                    throw new UnknownHealthStatusException($container->getId(), (string)$status);
+            }
+
+            $elapsedTime = (microtime(true) - $startTime) * 1000;
+
+            if ($status === 'unhealthy' && $this->isTimeoutExceeded($elapsedTime)) {
+                throw new HealthCheckFailedException($container->getId());
+            }
+
+            if ($this->isTimeoutExceeded($elapsedTime)) {
+                throw new ContainerWaitingTimeoutException($container->getId());
+            }
+
             usleep($this->pollInterval * 1000);
         }
+    }
+
+    protected function isTimeoutExceeded(float|int $elapsedTime): bool
+    {
+        return $elapsedTime > $this->timeout;
     }
 }
